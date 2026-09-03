@@ -86,13 +86,15 @@ function plotNValueProfile(sptData, containerId, boreholeName) {
     });
   }
 
-  const titleText = boreholeName ? `SPT N-Value Profile — ${boreholeName}` : 'SPT N-Value Profile — All Boreholes';
+  const _types = [...new Set(filtered.map(d => d.Test_Type || 'SPT'))];
+  const _label = _types.length === 1 ? _types[0] : 'Penetration';
+  const titleText = boreholeName ? `${_label} N-Value Profile — ${boreholeName}` : `${_label} N-Value Profile — All Boreholes`;
 
   const layout = {
     title: { text: titleText, font: { size: 15 }, y: 0.98, x: 0.5, xanchor: 'center' },
     xaxis: {
       ...axStyle,
-      title: { text: `N-Value (blows/${(typeof du === 'function' ? du() : 'ft')})`, standoff: 10 },
+      title: { text: `${_label === 'TCP' ? 'TCP N' : 'N-Value'} (blows/${(typeof du === 'function' ? du() : 'ft')})`, standoff: 10 },
       side: 'top',
       rangemode: 'tozero',
     },

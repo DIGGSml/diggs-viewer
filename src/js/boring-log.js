@@ -251,6 +251,16 @@ function createBoringLogSVG(opts) {
 
   // --- Detect which optional columns have data ---
   const hasBlows = sptData.some(s => s.Blow_1 != null || s.Blow_2 != null || s.Blow_3 != null);
+  // Texas Cone Penetrometer logs print each drive as "blows (inches)" and
+  // report N as blows per 12 in; label the columns that way when the boring
+  // is TCP so a reader does not take the numbers for SPT.
+  const isTCP = sptData.length > 0 && sptData.every(s => s.Test_Type === 'TCP');
+  const hasB3 = sptData.some(s => s.Blow_3 != null);
+  const _cell = (s, i) => {
+    const b = s['Blow_' + i], pen = s['Pen_' + i + '_in'];
+    if (b == null) return null;
+    return isTCP && pen != null ? `${b} (${pen})` : `${b}`;
+  };
   const wcRows = (labTests && labTests['Water Content']) || [];
   const attRows = (labTests && labTests['Atterberg Limits']) || [];
   const hasWc = wcRows.some(r => Object.entries(r).some(([k, v]) =>
@@ -270,9 +280,9 @@ function createBoringLogSVG(opts) {
     { name: 'thick',  width: 50,  present: true },
     { name: 'desc',   width: 220, present: true },
     { name: 'legend', width: 60,  present: true },
-    { name: 'b1',     width: 40,  present: hasBlows },
-    { name: 'b2',     width: 40,  present: hasBlows },
-    { name: 'b3',     width: 40,  present: hasBlows },
+    { name: 'b1',     width: isTCP ? 52 : 40,  present: hasBlows },
+    { name: 'b2',     width: isTCP ? 52 : 40,  present: hasBlows },
+    { name: 'b3',     width: 40,  present: hasBlows && (!isTCP || hasB3) },
     { name: 'nTotal', width: 50,  present: true },
     { name: 'nPlot',  width: 180, present: true },
     { name: 'wc',     width: 55,  present: hasWc },
@@ -314,7 +324,7 @@ function createBoringLogSVG(opts) {
   if (waterDepth != null) {
     svg += `<text x="10" y="56" font-size="11" fill="#c8a84b">Water Table: ${waterDepth.toFixed(1)} ${_du}</text>`;
   }
-  svg += `<text x="250" y="56" font-size="11">Hammer: ${sptData.length > 0 && sptData[0].Hammer_Efficiency_pct ? sptData[0].Hammer_Efficiency_pct + '% efficiency' : '—'}</text>`;
+  svg += `<text x="250" y="56" font-size="11">${isTCP ? 'Test: Texas Cone Penetrometer (170 lb / 24 in), ' : ''}Hammer: ${sptData.length > 0 && sptData[0].Hammer_Efficiency_pct ? sptData[0].Hammer_Efficiency_pct + '% efficiency' : '—'}</text>`;
 
   // Logo at top-right of header — same image as the viewer header so it shows
   // up in the print/PDF output. Read the data URI from the already-injected
@@ -334,11 +344,11 @@ function createBoringLogSVG(opts) {
     { col: 'thick', text: `Thick\n(${_du})` },
     { col: 'desc',  text: 'Material Description' },
     { col: 'legend', text: 'Graphic' },
-    { col: 'b1', text: 'B1' },
-    { col: 'b2', text: 'B2' },
+    { col: 'b1', text: isTCP ? 'TCP 1 (in)' : 'B1' },
+    { col: 'b2', text: isTCP ? 'TCP 2 (in)' : 'B2' },
     { col: 'b3', text: 'B3' },
-    { col: 'nTotal', text: 'N' },
-    { col: 'nPlot',  text: `N-Value (0–${maxN})` },
+    { col: 'nTotal', text: isTCP ? 'N TCP' : 'N' },
+    { col: 'nPlot',  text: isTCP ? `TCP blows/ft (0–${maxN})` : `N-Value (0–${maxN})` },
     { col: 'wc', text: 'WC%' },
     { col: 'll', text: 'LL%' },
     { col: 'pl', text: 'PL%' },
@@ -403,9 +413,9 @@ function createBoringLogSVG(opts) {
     const y = bodyTop + s.Top_Depth_ft * pxPerFt;
 
     // Blow counts (only if the columns exist)
-    if (cols.b1 && s.Blow_1 != null) svg += `<text x="${cols.b1.x + cols.b1.w/2}" y="${y + 4}" text-anchor="middle" font-size="9">${s.Blow_1}</text>`;
-    if (cols.b2 && s.Blow_2 != null) svg += `<text x="${cols.b2.x + cols.b2.w/2}" y="${y + 4}" text-anchor="middle" font-size="9">${s.Blow_2}</text>`;
-    if (cols.b3 && s.Blow_3 != null) svg += `<text x="${cols.b3.x + cols.b3.w/2}" y="${y + 4}" text-anchor="middle" font-size="9">${s.Blow_3}</text>`;
+    if (cols.b1 && _cell(s, 1) != null) svg += `<text x="${cols.b1.x + cols.b1.w/2}" y="${y + 4}" text-anchor="middle" font-size="9">${_cell(s, 1)}</text>`;
+    if (cols.b2 && _cell(s, 2) != null) svg += `<text x="${cols.b2.x + cols.b2.w/2}" y="${y + 4}" text-anchor="middle" font-size="9">${_cell(s, 2)}</text>`;
+    if (cols.b3 && _cell(s, 3) != null) svg += `<text x="${cols.b3.x + cols.b3.w/2}" y="${y + 4}" text-anchor="middle" font-size="9">${_cell(s, 3)}</text>`;
 
     // N-value text
     if (s.N_Value != null) {

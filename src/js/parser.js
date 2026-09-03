@@ -335,13 +335,39 @@ class DIGGSParser {
         if (!isNaN(val)) nValue = Math.round(val);
       }
 
-      // Blow counts and hammer efficiency from DrivenPenetrationTest
+      // Test type: SPT unless the procedure says otherwise. The Texas Cone
+      // Penetrometer (TCP) is also a DrivenPenetrationTest but is not an SPT —
+      // different cone, hammer and drop — so it is kept tellable apart.
+      let testType = 'SPT';
+      const pttEl = this._find(dpt, 'penetrationTestType');
+      if (pttEl && pttEl.textContent && pttEl.textContent.trim()) {
+        const raw = pttEl.textContent.trim();
+        testType = /texas|\btcp\b/i.test(raw) ? 'TCP' : raw;
+      }
+
+      // Blow counts (and the penetration of each drive set, which matters for
+      // TCP refusal readings like "50 (3) 50 (1)") from DrivenPenetrationTest
       const blowCounts = [];
+      const penetrations = [];
       let hammerEfficiency = null;
-      for (const child of this._findAll(dpt, 'blowCount')) {
-        if (child.textContent) {
-          const bc = parseInt(child.textContent);
-          if (!isNaN(bc)) blowCounts.push(bc);
+      const driveSets = this._findAll(dpt, 'DriveSet');
+      if (driveSets.length > 0) {
+        for (const ds of driveSets) {
+          const bcEl = this._find(ds, 'blowCount');
+          const penEl = this._find(ds, 'penetration');
+          const bc = bcEl && bcEl.textContent ? parseInt(bcEl.textContent) : NaN;
+          const pen = penEl && penEl.textContent ? parseFloat(penEl.textContent) : NaN;
+          if (!isNaN(bc)) {
+            blowCounts.push(bc);
+            penetrations.push(isNaN(pen) ? null : pen);
+          }
+        }
+      } else {
+        for (const child of this._findAll(dpt, 'blowCount')) {
+          if (child.textContent) {
+            const bc = parseInt(child.textContent);
+            if (!isNaN(bc)) { blowCounts.push(bc); penetrations.push(null); }
+          }
         }
       }
       const heEl = this._find(dpt, 'hammerEfficiency');
@@ -353,6 +379,7 @@ class DIGGSParser {
       if (topDepth !== null) {
         sptData.push({
           Test_Name: testName,
+          Test_Type: testType,
           Borehole: borehole,
           Top_Depth_ft: topDepth,
           Bottom_Depth_ft: bottomDepth,
@@ -360,6 +387,9 @@ class DIGGSParser {
           Blow_1: blowCounts.length > 0 ? blowCounts[0] : null,
           Blow_2: blowCounts.length > 1 ? blowCounts[1] : null,
           Blow_3: blowCounts.length > 2 ? blowCounts[2] : null,
+          Pen_1_in: penetrations.length > 0 ? penetrations[0] : null,
+          Pen_2_in: penetrations.length > 1 ? penetrations[1] : null,
+          Pen_3_in: penetrations.length > 2 ? penetrations[2] : null,
           Hammer_Efficiency_pct: hammerEfficiency,
         });
       }

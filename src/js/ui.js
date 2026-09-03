@@ -287,7 +287,8 @@ function renderOverview() {
 
   // Tests
   if (AppState.sptData.length > 0) {
-    metrics.push({ label: 'SPT Tests', value: AppState.sptData.length, color: colors[ci++ % colors.length] });
+    const _allTCP = AppState.sptData.every(s => s.Test_Type === 'TCP');
+    metrics.push({ label: _allTCP ? 'TCP Tests' : 'SPT Tests', value: AppState.sptData.length, color: colors[ci++ % colors.length] });
   }
   if (AppState.cptData.length > 0) {
     metrics.push({ label: 'CPT Data Points', value: AppState.cptData.length, color: colors[ci++ % colors.length] });
@@ -640,7 +641,9 @@ function updateSPTView(borehole) {
   plotNValueProfile(filtered, 'spt-chart', borehole || null);
 
   // Table
-  document.getElementById('spt-table').innerHTML = createStyledTable(filtered, `SPT Data${borehole ? ' — ' + borehole : ''}`, '#1c3d28');
+  const _types = [...new Set(filtered.map(s => s.Test_Type || 'SPT'))];
+  const _tableLabel = _types.length === 1 ? `${_types[0]} Data` : 'Penetration Test Data';
+  document.getElementById('spt-table').innerHTML = createStyledTable(filtered, `${_tableLabel}${borehole ? ' — ' + borehole : ''}`, '#1c3d28');
 }
 
 // --- CPT tab ---
