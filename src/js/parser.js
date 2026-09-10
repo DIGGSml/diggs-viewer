@@ -1,7 +1,7 @@
 /**
  * DIGGS XML Parser — JS port of core/diggs_parser.py
  * Parses DIGGS XML using browser DOMParser, extracts boreholes,
- * SPT data, CPT data, lithology, water table, and lab tests.
+ * SPT data, CPT data, lithology, rock core runs, water table, and lab tests.
  */
 
 class DIGGSParser {
@@ -849,6 +849,97 @@ class DIGGSParser {
       }
     }
     return lithData;
+  }
+
+  // --- Extract rock core runs ---
+
+  /**
+   * Rock core runs are SamplingActivity elements that carry the DIGGS
+   * core-recovery fields: samplingActivityRQD (RQD as a length-per-length
+   * measure, usually "%"), rockQualityDesignationLength, solidCoreRecoveryLength
+   * and totalSampleRecovery. The run interval is the activity's samplingLocation
+   * LinearExtent. Activities with none of those fields and no "core" wording
+   * in their purpose / method (e.g. SPT sample collection, which Geosetta also
+   * writes as SamplingActivity) are not runs and are skipped.
+   */
+  extractCoreRuns() {
+    const runs = [];
+    const _childText = (parent, name) => {
+      const kids = this._findChildren(parent, name);
+      return kids.length > 0 && kids[0].textContent ? kids[0].textContent.trim() : null;
+    };
+    const _childEl = (parent, name) => {
+      const kids = this._findChildren(parent, name);
+      return kids.length > 0 ? kids[0] : null;
+    };
+    // Percent from a ratio element: honour a "%" uom, treat a bare fraction
+    // (0-1, no percent uom) as a fraction, anything else as already percent.
+    const _pct = (el) => {
+      if (!el || !el.textContent) return null;
+      const v = parseFloat(el.textContent.trim());
+      if (isNaN(v)) return null;
+      const uom = (el.getAttribute('uom') || '').trim();
+      if (uom === '%') return v;
+      if (v <= 1 && uom !== '%') return v * 100;
+      return v;
+    };
+
+    for (const sa of this._findAll(this.root, 'SamplingActivity')) {
+      const rqdEl = _childEl(sa, 'samplingActivityRQD');
+      const rqdLenEl = _childEl(sa, 'rockQualityDesignationLength');
+      const recEl = _childEl(sa, 'totalSampleRecovery');
+      const solidEl = _childEl(sa, 'solidCoreRecoveryLength');
+      const purpose = (_childText(sa, 'purpose') || '').toLowerCase();
+      const methodName = (() => {
+        const m = _childEl(sa, 'samplingMethod');
+        return m ? (this._getText(m, 'name') || '').toLowerCase() : '';
+      })();
+      const isCore = !!(rqdEl || rqdLenEl || solidEl)
+                  || purpose.includes('core') || methodName.includes('core');
+      if (!isCore) continue;
+
+      let borehole = 'Unknown';
+      const sfRef = _childEl(sa, 'samplingFeatureRef') || this._find(sa, 'samplingFeatureRef');
+      if (sfRef) borehole = this._resolveBoreholeRef(this._getXlinkHref(sfRef));
+
+      // Run interval: the samplingLocation extent, not a sampleProduced one.
+      let topDepth = null, bottomDepth = null;
+      const loc = _childEl(sa, 'samplingLocation');
+      const le = (loc && this._find(loc, 'LinearExtent')) || this._find(sa, 'LinearExtent');
+      if (le) {
+        const posList = this._find(le, 'posList');
+        if (posList && posList.textContent) {
+          const d = posList.textContent.trim().split(/\s+/).map(parseFloat);
+          if (d.length >= 1 && !isNaN(d[0])) topDepth = d[0];
+          if (d.length >= 2 && !isNaN(d[1])) bottomDepth = d[1];
+        }
+      }
+      if (topDepth === null) continue;
+      const length = bottomDepth !== null ? bottomDepth - topDepth : null;
+
+      let rqd = _pct(rqdEl);
+      if (rqd === null && rqdLenEl && length > 0) {
+        const l = parseFloat(rqdLenEl.textContent);
+        if (!isNaN(l)) rqd = (l / length) * 100;
+      }
+      let recovery = _pct(recEl);
+      if (recovery === null && solidEl && length > 0) {
+        const l = parseFloat(solidEl.textContent);
+        if (!isNaN(l)) recovery = (l / length) * 100;
+      }
+
+      runs.push({
+        Borehole: borehole,
+        Run: this._getText(sa, 'name') || '',
+        Top_Depth_ft: topDepth,
+        Bottom_Depth_ft: bottomDepth,
+        Length_ft: length !== null ? Math.round(length * 100) / 100 : null,
+        RQD_pct: rqd !== null ? Math.round(rqd * 10) / 10 : null,
+        Recovery_pct: recovery !== null ? Math.round(recovery * 10) / 10 : null,
+      });
+    }
+    runs.sort((a, b) => (a.Borehole < b.Borehole ? -1 : a.Borehole > b.Borehole ? 1 : a.Top_Depth_ft - b.Top_Depth_ft));
+    return runs;
   }
 
   // --- Extract water table ---

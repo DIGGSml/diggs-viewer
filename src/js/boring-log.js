@@ -182,6 +182,16 @@ function _getSoilStyle(uscsCode, description) {
   if (uscsCode) {
     const upper = String(uscsCode).trim().toUpperCase();
     if (USCS_PATTERNS[upper]) return { ...USCS_PATTERNS[upper], key: upper };
+    // 2b. Dual / borderline symbols ('SP-SM', 'SW/SM', 'SP/SP-SM'): draw the
+    // first component that has a pattern, so a borderline sand still renders
+    // as sand instead of falling through to the description scan.
+    for (const part of upper.split(/[\/,]/)) {
+      const p = part.trim();
+      if (!p) continue;
+      if (USCS_PATTERNS[p]) return { ...USCS_PATTERNS[p], key: p };
+      const head = p.split('-')[0].trim();
+      if (head && USCS_PATTERNS[head]) return { ...USCS_PATTERNS[head], key: head };
+    }
     // 3. DIGGS-canonical legend-code alias (lowercase, stripped of spaces/dashes)
     const norm = String(uscsCode).trim().toLowerCase().replace(/[\s_-]+/g, '');
     if (LEGEND_ALIASES[norm]) {
@@ -228,17 +238,20 @@ function _wrapText(text, maxChars) {
 
 /**
  * Create a professional boring log SVG
- * @param {Object} opts - { boreholeData, sptData, lithology, waterTable, labTests }
+ * @param {Object} opts - { boreholeData, sptData, lithology, waterTable, labTests, coreRuns }
  * @returns {string} SVG markup
  */
 function createBoringLogSVG(opts) {
   const { boreholeData, sptData, lithology, waterTable, labTests } = opts;
+  // Rock core runs (parser.extractCoreRuns): interval + RQD per run.
+  const coreRuns = (opts.coreRuns || []).filter(r => r.Top_Depth_ft != null);
   const _du = typeof du === 'function' ? du() : 'ft';
   if (!lithology || lithology.length === 0) return '<p class="no-data">No lithology data for boring log</p>';
 
   const maxDepth = Math.max(
     ...lithology.map(l => l.Bottom_Depth_ft || l.Top_Depth_ft),
-    ...sptData.map(s => s.Top_Depth_ft || 0)
+    ...sptData.map(s => s.Top_Depth_ft || 0),
+    ...coreRuns.map(r => r.Bottom_Depth_ft || r.Top_Depth_ft || 0)
   );
 
   // Layout constants
@@ -272,6 +285,7 @@ function createBoringLogSVG(opts) {
   });
   const hasLL = attRows.some(r => _attHasKey(r, ['liquid', 'll']));
   const hasPL = attRows.some(r => _attHasKey(r, ['plastic', 'pl']));
+  const hasRQD = coreRuns.some(r => r.RQD_pct != null);
 
   // Column spec: (name, baseWidth, present). Lithology is always present here
   // because of the early-return above; depth/desc/nTotal/nPlot are always shown.
@@ -285,6 +299,7 @@ function createBoringLogSVG(opts) {
     { name: 'b3',     width: 40,  present: hasBlows && (!isTCP || hasB3) },
     { name: 'nTotal', width: 50,  present: true },
     { name: 'nPlot',  width: 180, present: true },
+    { name: 'rqd',    width: 70,  present: hasRQD },
     { name: 'wc',     width: 55,  present: hasWc },
     { name: 'll',     width: 55,  present: hasLL },
     { name: 'pl',     width: 60,  present: hasPL },
@@ -349,6 +364,7 @@ function createBoringLogSVG(opts) {
     { col: 'b3', text: 'B3' },
     { col: 'nTotal', text: isTCP ? 'N TCP' : 'N' },
     { col: 'nPlot',  text: isTCP ? `TCP blows/ft (0–${maxN})` : `N-Value (0–${maxN})` },
+    { col: 'rqd', text: 'RQD %' },
     { col: 'wc', text: 'WC%' },
     { col: 'll', text: 'LL%' },
     { col: 'pl', text: 'PL%' },
@@ -438,6 +454,27 @@ function createBoringLogSVG(opts) {
     const x = cols.nPlot.x + n * nScale;
     svg += `<line x1="${x}" y1="${bodyTop}" x2="${x}" y2="${bodyTop + bodyH}" stroke="#eee" stroke-width="0.3"/>`;
     svg += `<text x="${x}" y="${bodyTop - 3}" text-anchor="middle" font-size="7" fill="#999">${n}</text>`;
+  }
+
+  // --- Rock core runs: RQD bar per run interval ---
+  // Bar length is RQD as a fraction of the column; colour follows the Deere
+  // (1964) quality bands so a reader can spot poor rock at a glance.
+  if (cols.rqd) {
+    const rc = cols.rqd;
+    const _rqdColor = (v) => v < 25 ? '#c0392b' : v < 50 ? '#e67e22' : v < 75 ? '#d4ac0d' : v < 90 ? '#7dbb5e' : '#2e8b57';
+    for (const run of coreRuns) {
+      const y1 = bodyTop + run.Top_Depth_ft * pxPerFt;
+      const y2 = bodyTop + (run.Bottom_Depth_ft != null ? run.Bottom_Depth_ft : run.Top_Depth_ft) * pxPerFt;
+      const h = Math.max(y2 - y1, 2);
+      // Run interval outline (drawn even when the run has no RQD)
+      svg += `<rect x="${rc.x + 2}" y="${y1}" width="${rc.w - 4}" height="${h}" fill="#f4f4f4" stroke="#bbb" stroke-width="0.5"/>`;
+      if (run.RQD_pct == null) continue;
+      const frac = Math.max(0, Math.min(100, run.RQD_pct)) / 100;
+      svg += `<rect x="${rc.x + 2}" y="${y1}" width="${(rc.w - 4) * frac}" height="${h}" fill="${_rqdColor(run.RQD_pct)}" opacity="0.55"/>`;
+      if (h >= 9) {
+        svg += `<text x="${rc.x + rc.w/2}" y="${y1 + h/2 + 3.5}" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#222">${Math.round(run.RQD_pct)}</text>`;
+      }
+    }
   }
 
   // --- Water table indicator ---

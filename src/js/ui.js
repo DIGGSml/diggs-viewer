@@ -11,6 +11,7 @@ const AppState = {
   dissipationData: [],
   mwdData: [],
   lithology: [],
+  coreRuns: [],            // Rock core runs with RQD (parser.extractCoreRuns)
   waterTable: [],
   labTests: {},
   projectInfo: {},
@@ -148,6 +149,7 @@ function parseAndRender(xmlString) {
     AppState.dissipationData = AppState.parser.extractDissipationTests();
     AppState.mwdData = AppState.parser.extractMWDData();
     AppState.lithology = AppState.parser.extractLithology();
+    AppState.coreRuns = AppState.parser.extractCoreRuns();
     AppState.waterTable = AppState.parser.extractWaterTable();
     AppState.labTests = AppState.parser.extractLabTests();
 
@@ -192,7 +194,7 @@ function updateTabAvailability() {
     cpt: AppState.cptData.length > 0,
     dissipation: AppState.dissipationData.length > 0,
     mwd: AppState.mwdData.length > 0,
-    'boring-log': AppState.lithology.length > 0,
+    'boring-log': AppState.lithology.length > 0 || AppState.coreRuns.length > 0,
     'cross-section': AppState.lithology.length > 0 && _crossSectionBoreholes().length >= 2,
     'lab-tests': Object.keys(AppState.labTests).length > 0,
     interpretation: AppState.sptData.length > 0,
@@ -313,6 +315,9 @@ function renderOverview() {
   }
   if (AppState.lithology.length > 0) {
     metrics.push({ label: 'Soil Layers', value: AppState.lithology.length, color: colors[ci++ % colors.length] });
+  }
+  if (AppState.coreRuns.length > 0) {
+    metrics.push({ label: 'Rock Core Runs', value: AppState.coreRuns.length, color: colors[ci++ % colors.length] });
   }
   if (AppState.waterTable.length > 0) {
     metrics.push({ label: 'Water Table Records', value: AppState.waterTable.length, color: colors[ci++ % colors.length] });
@@ -939,7 +944,11 @@ function updateMWDView(mwdId) {
 
 function renderBoringLog() {
   const container = document.getElementById('tab-boring-log');
-  const boreholes = [...new Set(AppState.lithology.map(l => l.Borehole))];
+  // Boreholes with lithology first, then any that only have core runs.
+  const boreholes = [...new Set([
+    ...AppState.lithology.map(l => l.Borehole),
+    ...AppState.coreRuns.map(r => r.Borehole),
+  ])];
 
   let html = '<div class="controls">';
   html += '<label>Borehole: <select id="bl-bh-select">';
@@ -950,6 +959,7 @@ function renderBoringLog() {
   html += `<button class="download-btn" onclick="printBoringLog()">Print / Save PDF</button>`;
   html += '</div>';
   html += '<div id="boring-log-svg"></div>';
+  html += '<div id="boring-log-core"></div>';
 
   container.innerHTML = html;
 
@@ -973,8 +983,27 @@ function updateBoringLog(borehole) {
     if (filtered.length > 0) labTests[type] = filtered;
   }
 
-  const svg = createBoringLogSVG({ boreholeData, sptData, lithology, waterTable, labTests });
+  const coreRuns = AppState.coreRuns.filter(r => r.Borehole === borehole);
+
+  const svg = createBoringLogSVG({ boreholeData, sptData, lithology, waterTable, labTests, coreRuns });
   document.getElementById('boring-log-svg').innerHTML = svg;
+  document.getElementById('boring-log-core').innerHTML = coreRuns.length > 0
+    ? createStyledTable(_coreRunRows(coreRuns), `Rock Core Runs — ${borehole}`, '#1c3d28', '320px')
+    : '';
+}
+
+/** Core-run rows with display headings (depth unit from the file). */
+function _coreRunRows(runs) {
+  const u = du();
+  return runs.map(r => ({
+    Borehole: r.Borehole,
+    Run: r.Run,
+    [`Top (${u})`]: r.Top_Depth_ft,
+    [`Bottom (${u})`]: r.Bottom_Depth_ft,
+    [`Length (${u})`]: r.Length_ft,
+    'RQD (%)': r.RQD_pct,
+    'Recovery (%)': r.Recovery_pct,
+  }));
 }
 
 function printBoringLog() {
@@ -1411,6 +1440,7 @@ function generateReport() {
     if (maxDepth > 0) metrics.push([`Max Depth (${du()})`, maxDepth.toFixed(1)]);
   }
   if (AppState.lithology.length > 0) metrics.push(['Soil Layers', AppState.lithology.length]);
+  if (AppState.coreRuns.length > 0) metrics.push(['Rock Core Runs', AppState.coreRuns.length]);
   if (AppState.waterTable.length > 0) metrics.push(['Water Table Records', AppState.waterTable.length]);
   const labTestCount = Object.values(AppState.labTests).reduce((s, a) => s + a.length, 0);
   if (labTestCount > 0) metrics.push(['Lab Tests', labTestCount]);
@@ -1454,6 +1484,22 @@ function generateReport() {
     sptHtml += '</tbody></table>';
   }
 
+  // --- Rock core runs table (all boreholes) ---
+  let coreHtml = '';
+  if (AppState.coreRuns.length > 0) {
+    const rows = _coreRunRows(AppState.coreRuns);
+    const cols = Object.keys(rows[0]);
+    coreHtml = '<div class="page-break"></div><h2>Rock Core Runs</h2><table class="report-table"><thead><tr>';
+    for (const c of cols) coreHtml += `<th>${escapeHtml(c)}</th>`;
+    coreHtml += '</tr></thead><tbody>';
+    for (const row of rows) {
+      coreHtml += '<tr>';
+      for (const c of cols) coreHtml += `<td>${formatValue(row[c], c)}</td>`;
+      coreHtml += '</tr>';
+    }
+    coreHtml += '</tbody></table>';
+  }
+
   // --- Boring log SVG (first borehole) ---
   let boringLogHtml = '';
   if (AppState.lithology.length > 0) {
@@ -1469,8 +1515,9 @@ function generateReport() {
       const filtered = tests.filter(t => t.Borehole === firstBh);
       if (filtered.length > 0) labTests[type] = filtered;
     }
+    const coreRuns = AppState.coreRuns.filter(r => r.Borehole === firstBh);
     try {
-      const svg = createBoringLogSVG({ boreholeData, sptData, lithology, waterTable, labTests });
+      const svg = createBoringLogSVG({ boreholeData, sptData, lithology, waterTable, labTests, coreRuns });
       boringLogHtml = `<div class="page-break"></div><h2>Boring Log — ${escapeHtml(firstBh)}</h2><div class="svg-container">${svg}</div>`;
     } catch (e) {
       console.warn('Could not generate boring log SVG for report:', e);
@@ -1553,6 +1600,7 @@ function generateReport() {
   ${metricsHtml}
   ${boreholeHtml}
   ${sptHtml}
+  ${coreHtml}
   ${boringLogHtml}
   ${crossSectionHtml}
 </body>

@@ -25,7 +25,7 @@ python3 build.py
 - **Map** — interactive Leaflet map with street/satellite toggle (online only)
 - **SPT Analysis** — N-value vs depth charts, per-borehole filtering
 - **CPT Analysis** — 5-panel profiles (qc, fs, u2, Rf, Ic) with SBT classification
-- **Boring Log** — SVG boring logs with USCS soil patterns, blow counts, lab data columns
+- **Boring Log** — SVG boring logs with USCS soil patterns, blow counts, lab data columns, and an RQD column plus run table when the file carries rock core runs (`SamplingActivity` with `samplingActivityRQD`)
 - **Cross Section** — fence diagram connecting soil layers between boreholes
 - **Lab Tests** — tables and depth profiles for all lab test types
 - **Interpretation** — SPT correlations, bearing capacity estimates
