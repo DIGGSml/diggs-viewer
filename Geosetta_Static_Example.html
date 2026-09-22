@@ -16296,6 +16296,46 @@ function loadLeaflet() {
 // offline without a separate image request. Source: /home/boring.png (64x64).
 const BORING_ICON_DATA_URI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABJUlEQVR42u2aXQ6CMBAG294EE0zw/meRRBI9Cj6REKMiuH+FmWeTyuy3sKWkBAAAAAAA4EDTdmPTdqPX+uXoBTi8gOwR+aXfPIY+707A1j7XlpGjXPj9dk0ppXQ6X0xF5CgVnwTMeZWhISFHifs7ARYiSpReXyNHco0S/eK1JVQ1B3xrE3cBVuPsXILEmlVOgpJJKDVVX2PtavcCUikoNVef3aBAEaoWINEGvA/YW++v3SeQAKkb0NZ+/LT/1648CZAWIFVJy+qLCLB8gckgFFXAlAKPNvg3gSRAuhKWKZC4/6gkwPOJ4CpgXhFtCVJPn6L5x7QkhD4X0JTwGPosPXeYng3+cvxlPXC5nQ4vHYZaTZqH/z7AHb4RYjMEAAAAAAAA5jwBLMCEr7DJ3VkAAAAASUVORK5CYII=';
 
+// Basemap layers shared by the Map tab and the Cross Section locator map.
+//
+// The Street layer deliberately does NOT use tile.openstreetmap.org. OSM's
+// volunteer-run tile servers enforce a usage policy that blocks distributed
+// apps and referer-less requests (which is what a browser sends when this
+// self-contained file is opened from disk), returning 403 "Access blocked"
+// tiles instead of map imagery. Esri's public basemap tiles serve fine in
+// that situation and are already what the Satellite layer relies on.
+const BASEMAPS = [
+  {
+    name: 'Satellite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri, Maxar, Earthstar Geographics',
+    maxZoom: 19,
+  },
+  {
+    name: 'Street',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri, HERE, Garmin, USGS, Intermap, INCREMENT P, NRCan, OpenStreetMap contributors',
+    maxZoom: 19,
+  },
+  {
+    name: 'Topographic',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri, HERE, Garmin, USGS, Intermap, INCREMENT P, NRCan, OpenStreetMap contributors',
+    maxZoom: 19,
+  },
+];
+
+function _addBasemaps(map) {
+  const layers = {};
+  BASEMAPS.forEach((b, i) => {
+    const layer = L.tileLayer(b.url, { attribution: b.attribution, maxZoom: b.maxZoom });
+    layers[b.name] = layer;
+    if (i === 0) layer.addTo(map);   // first entry is the default
+  });
+  L.control.layers(layers, null, { position: 'topright' }).addTo(map);
+  return layers;
+}
+
 function _boringIcon() {
   return L.icon({
     iconUrl: BORING_ICON_DATA_URI,
@@ -16388,16 +16428,7 @@ function renderMap() {
     AppState.leafletMap = map;
     _resizeMapContainer();
 
-    const street = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
-    });
-    const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      attribution: '&copy; Esri, Maxar, Earthstar Geographics',
-      maxZoom: 19,
-    });
-    satellite.addTo(map);
-    L.control.layers({ 'Satellite': satellite, 'Street': street }, null, { position: 'topright' }).addTo(map);
+    _addBasemaps(map);
 
     // Build popup DOM (rather than HTML strings) so we can attach a real
     // click handler for the boring-log link without escaping names into
@@ -16912,16 +16943,7 @@ function _updateCrossSectionMap(selectedNames) {
     if (!AppState.crossSectionMap) {
       mapDiv.innerHTML = '';  // clear any prior placeholder text
       const map = L.map(mapDiv, { scrollWheelZoom: false });
-      const street = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
-      });
-      const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-        attribution: '&copy; Esri, Maxar, Earthstar Geographics',
-        maxZoom: 19,
-      });
-      satellite.addTo(map);
-      L.control.layers({ 'Satellite': satellite, 'Street': street }, null, { position: 'topright' }).addTo(map);
+      _addBasemaps(map);
       AppState.crossSectionMap = map;
       AppState.crossSectionLayers = L.layerGroup().addTo(map);
     }

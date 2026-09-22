@@ -22,7 +22,7 @@ python3 build.py
 
 ### Data Tabs
 - **Overview** — project info, summary metrics, data inventory
-- **Map** — interactive Leaflet map with street/satellite toggle (online only)
+- **Map** — interactive Leaflet map with satellite/street/topographic toggle (online only)
 - **SPT Analysis** — N-value vs depth charts, per-borehole filtering
 - **CPT Analysis** — 5-panel profiles (qc, fs, u2, Rf, Ic) with SBT classification
 - **Boring Log** — SVG boring logs with USCS soil patterns, blow counts, lab data columns, and an RQD column plus run table when the file carries rock core runs (`SamplingActivity` with `samplingActivityRQD`)
