@@ -286,13 +286,28 @@ function createBoringLogSVG(opts) {
   const { boreholeData, sptData, lithology, waterTable, labTests } = opts;
   // Rock core runs (parser.extractCoreRuns): interval + RQD per run.
   const coreRuns = (opts.coreRuns || []).filter(r => r.Top_Depth_ft != null);
+  // Core box photos (parser.extractPhotos) for this borehole. A run that
+  // references photos gets a camera marker; a photo no run references is
+  // marked at its recorded box depths, when it has them.
+  const photos = opts.photos || [];
+  const photoById = new Map(photos.map(p => [p.ID, p]));
+  const runPhotos = run => (run.Photo_IDs || []).filter(id => photoById.has(id));
+  const referenced = new Set(coreRuns.flatMap(runPhotos));
+  const loosePhotoGroups = [];   // [{ top, bottom, ids }] — same recorded range, one marker
+  for (const p of photos) {
+    if (referenced.has(p.ID) || p.Recorded_Top == null || p.Recorded_Bottom == null) continue;
+    const g = loosePhotoGroups.find(g => g.top === p.Recorded_Top && g.bottom === p.Recorded_Bottom);
+    if (g) g.ids.push(p.ID);
+    else loosePhotoGroups.push({ top: p.Recorded_Top, bottom: p.Recorded_Bottom, ids: [p.ID] });
+  }
   const _du = typeof du === 'function' ? du() : 'ft';
   if (!lithology || lithology.length === 0) return '<p class="no-data">No lithology data for boring log</p>';
 
   const maxDepth = Math.max(
     ...lithology.map(l => l.Bottom_Depth_ft || l.Top_Depth_ft),
     ...sptData.map(s => s.Top_Depth_ft || 0),
-    ...coreRuns.map(r => r.Bottom_Depth_ft || r.Top_Depth_ft || 0)
+    ...coreRuns.map(r => r.Bottom_Depth_ft || r.Top_Depth_ft || 0),
+    ...loosePhotoGroups.map(g => g.bottom)
   );
 
   // Layout constants
@@ -327,6 +342,8 @@ function createBoringLogSVG(opts) {
   const hasLL = attRows.some(r => _attHasKey(r, ['liquid', 'll']));
   const hasPL = attRows.some(r => _attHasKey(r, ['plastic', 'pl']));
   const hasRQD = coreRuns.some(r => r.RQD_pct != null);
+  const hasRec = coreRuns.some(r => r.Recovery_pct != null);
+  const hasPhotoCol = coreRuns.some(r => runPhotos(r).length > 0) || loosePhotoGroups.length > 0;
 
   // Column spec: (name, baseWidth, present). Lithology is always present here
   // because of the early-return above; depth/desc/nTotal/nPlot are always shown.
@@ -340,14 +357,18 @@ function createBoringLogSVG(opts) {
     { name: 'b3',     width: 40,  present: hasBlows && (!isTCP || hasB3) },
     { name: 'nTotal', width: 50,  present: true },
     { name: 'nPlot',  width: 180, present: true },
+    { name: 'rec',    width: 60,  present: hasRec, addOn: true },
     { name: 'rqd',    width: 70,  present: hasRQD },
+    { name: 'photo',  width: 40,  present: hasPhotoCol, addOn: true },
     { name: 'wc',     width: 55,  present: hasWc },
     { name: 'll',     width: 55,  present: hasLL },
     { name: 'pl',     width: 60,  present: hasPL },
   ];
 
-  // Redistribute width freed by absent columns: 70% to description, 30% to N-value plot
-  const freed = colSpec.filter(c => !c.present).reduce((s, c) => s + c.width, 0);
+  // Redistribute width freed by absent columns: 70% to description, 30% to N-value plot.
+  // Add-on columns (core recovery, photos) widen the log when present and
+  // free nothing when absent, so logs without them keep their old layout.
+  const freed = colSpec.filter(c => !c.present && !c.addOn).reduce((s, c) => s + c.width, 0);
   const bonus = { desc: freed * 0.7, nPlot: freed * 0.3 };
 
   const cols = {};
@@ -405,7 +426,9 @@ function createBoringLogSVG(opts) {
     { col: 'b3', text: 'B3' },
     { col: 'nTotal', text: isTCP ? 'N TCP' : 'N' },
     { col: 'nPlot',  text: isTCP ? `TCP blows/ft (0–${maxN})` : `N-Value (0–${maxN})` },
+    { col: 'rec', text: 'Rec %' },
     { col: 'rqd', text: 'RQD %' },
+    { col: 'photo', text: 'Photo' },
     { col: 'wc', text: 'WC%' },
     { col: 'll', text: 'LL%' },
     { col: 'pl', text: 'PL%' },
@@ -515,6 +538,56 @@ function createBoringLogSVG(opts) {
       if (h >= 9) {
         svg += `<text x="${rc.x + rc.w/2}" y="${y1 + h/2 + 3.5}" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#222">${Math.round(run.RQD_pct)}</text>`;
       }
+    }
+  }
+
+  // --- Rock core runs: recovery bar per run interval ---
+  if (cols.rec) {
+    const rc = cols.rec;
+    for (const run of coreRuns) {
+      const y1 = bodyTop + run.Top_Depth_ft * pxPerFt;
+      const y2 = bodyTop + (run.Bottom_Depth_ft != null ? run.Bottom_Depth_ft : run.Top_Depth_ft) * pxPerFt;
+      const h = Math.max(y2 - y1, 2);
+      svg += `<rect x="${rc.x + 2}" y="${y1}" width="${rc.w - 4}" height="${h}" fill="#f4f4f4" stroke="#bbb" stroke-width="0.5"/>`;
+      if (run.Recovery_pct == null) continue;
+      const frac = Math.max(0, Math.min(100, run.Recovery_pct)) / 100;
+      svg += `<rect x="${rc.x + 2}" y="${y1}" width="${(rc.w - 4) * frac}" height="${h}" fill="#5b8db8" opacity="0.5"/>`;
+      if (h >= 9) {
+        svg += `<text x="${rc.x + rc.w/2}" y="${y1 + h/2 + 3.5}" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#222">${Math.round(run.Recovery_pct)}</text>`;
+      }
+    }
+  }
+
+  // --- Core box photo markers ---
+  // A camera per run with photos (opens the run's first photo), and for
+  // photos no run references, a bracket over the recorded box depths.
+  if (cols.photo) {
+    const pc = cols.photo;
+    const cx = pc.x + pc.w / 2;
+    const camera = (y, id, title) =>
+      `<g class="bl-photo" data-open-photo="${escapeXml(id)}" tabindex="0" role="button" style="cursor:pointer">`
+      + `<title>${escapeXml(title)}</title>`
+      + `<rect x="${cx - 9}" y="${y - 7}" width="18" height="14" fill="transparent"/>`
+      + `<rect x="${cx - 7}" y="${y - 4}" width="14" height="9.5" rx="1.5" fill="#1c3d28"/>`
+      + `<rect x="${cx - 3}" y="${y - 6}" width="6" height="2.5" rx="0.8" fill="#1c3d28"/>`
+      + `<circle cx="${cx}" cy="${y + 0.75}" r="2.8" fill="#fff"/>`
+      + `<circle cx="${cx}" cy="${y + 0.75}" r="1.5" fill="#1c3d28"/>`
+      + `</g>`;
+    const captions = ids => ids.map(id => photoById.get(id).Caption).join('\n');
+    for (const run of coreRuns) {
+      const ids = runPhotos(run);
+      if (!ids.length) continue;
+      const y1 = bodyTop + run.Top_Depth_ft * pxPerFt;
+      const y2 = bodyTop + (run.Bottom_Depth_ft != null ? run.Bottom_Depth_ft : run.Top_Depth_ft) * pxPerFt;
+      const title = `${run.Run || 'Core run'}: ${ids.length} photo${ids.length > 1 ? 's' : ''}\n${captions(ids)}`;
+      svg += camera((y1 + y2) / 2, ids[0], title);
+    }
+    for (const g of loosePhotoGroups) {
+      const y1 = bodyTop + g.top * pxPerFt;
+      const y2 = bodyTop + g.bottom * pxPerFt;
+      const bx = pc.x + pc.w - 6;
+      svg += `<path d="M ${bx - 3} ${y1} H ${bx} V ${y2} H ${bx - 3}" fill="none" stroke="#7a8b80" stroke-width="1"/>`;
+      svg += camera(y1 + Math.min(10, Math.max(7, (y2 - y1) / 2)), g.ids[0], `Recorded box depths\n${captions(g.ids)}`);
     }
   }
 

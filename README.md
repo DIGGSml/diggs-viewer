@@ -25,8 +25,9 @@ python3 build.py
 - **Map** — interactive Leaflet map with satellite/street/topographic toggle (online only)
 - **SPT Analysis** — N-value vs depth charts, per-borehole filtering
 - **CPT Analysis** — 5-panel profiles (qc, fs, u2, Rf, Ic) with SBT classification
-- **Boring Log** — SVG boring logs with USCS soil patterns, blow counts, lab data columns, and an RQD column plus run table when the file carries rock core runs (`SamplingActivity` with `samplingActivityRQD`)
+- **Boring Log** — SVG boring logs with USCS soil patterns, blow counts and lab data columns. When the file carries rock core runs (`SamplingActivity` with `samplingActivityRQD` / `totalSampleRecovery`), it adds RQD and recovery columns, a camera marker on each run that has core box photos, and a Rock Core table with photo thumbnails and any rock strength (UCS, Is50) tested within the run
 - **Cross Section** — fence diagram connecting soil layers between boreholes
+- **Core Photos** — core box photos embedded in the file (`AssociatedFile` with a `data:image/…` `fileURL`, or an http(s) image link), grouped by boring, with a lightbox (arrow keys, Esc) and download under the original file name
 - **Lab Tests** — tables and depth profiles for all lab test types
 - **Interpretation** — SPT correlations, bearing capacity estimates
 
@@ -50,6 +51,7 @@ src/
     cross-section.js       # Fence diagram renderer
     tables.js              # HTML table helpers
     calculations.js        # Geotechnical calculations
+    photos.js              # Embedded photos: lazy decoding, Core Photos tab, lightbox
     ui.js                  # Tab navigation, state, drag-and-drop
   vendor/
     plotly-basic.min.js    # Plotly basic bundle (~1MB)

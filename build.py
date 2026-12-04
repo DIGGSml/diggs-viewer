@@ -39,6 +39,7 @@ JS_FILES = [
     ("// BORING_LOG_JS", SRC / "js" / "boring-log.js"),
     ("// CROSS_SECTION_JS", SRC / "js" / "cross-section.js"),
     ("// CALCULATIONS_JS", SRC / "js" / "calculations.js"),
+    ("// PHOTOS_JS", SRC / "js" / "photos.js"),
     ("// UI_JS", SRC / "js" / "ui.js"),
 ]
 

@@ -6,6 +6,17 @@
 
 class DIGGSParser {
   constructor(xmlString) {
+    // Embedded files (core box photos) arrive as data: URIs in <fileURL>.
+    // They can be most of the file (84 MB of base64 in an 89 MB export), so
+    // they are lifted out before parsing: the DOM gets a short placeholder
+    // and the payload stays a substring of the original string until a photo
+    // is shown. No extractor ever walks or copies the base64 text.
+    this.inlineData = [];
+    xmlString = xmlString.replace(DIGGSParser.INLINE_FILE_RE, (m, open, payload, close) => {
+      this.inlineData.push(payload);
+      return `${open}${DIGGSParser.INLINE_PREFIX}${this.inlineData.length - 1}${close}`;
+    });
+
     const dp = new DOMParser();
     this.doc = dp.parseFromString(xmlString, 'application/xml');
     this.root = this.doc.documentElement;
@@ -895,7 +906,8 @@ class DIGGSParser {
         return m ? (this._getText(m, 'name') || '').toLowerCase() : '';
       })();
       const isCore = !!(rqdEl || rqdLenEl || solidEl)
-                  || purpose.includes('core') || methodName.includes('core');
+                  || purpose.includes('core') || methodName.includes('core')
+                  || /^CoreRun_/.test(this._getGmlId(sa));
       if (!isCore) continue;
 
       let borehole = 'Unknown';
@@ -928,7 +940,15 @@ class DIGGSParser {
         if (!isNaN(l)) recovery = (l / length) * 100;
       }
 
+      // Photos of the core boxes this run went into (GDMS: one
+      // <associatedFile xlink:href="#CorePhoto_…"/> per overlapping box).
+      const photoIds = this._findChildren(sa, 'associatedFile')
+        .map(a => this._getXlinkHref(a).replace(/^#/, ''))
+        .filter(Boolean);
+
       runs.push({
+        ID: this._getGmlId(sa),
+        Photo_IDs: photoIds,
         Borehole: borehole,
         Run: this._getText(sa, 'name') || '',
         Top_Depth_ft: topDepth,
@@ -940,6 +960,110 @@ class DIGGSParser {
     }
     runs.sort((a, b) => (a.Borehole < b.Borehole ? -1 : a.Borehole > b.Borehole ? 1 : a.Top_Depth_ft - b.Top_Depth_ft));
     return runs;
+  }
+
+  // --- Extract embedded photos (core box photos) ---
+
+  /**
+   * AssociatedFile elements that are images: documentType "core box photo"
+   * (GDMS) or any image/* MIME type. Each is attached to the sampling feature
+   * it sits under. The caption is the gml:name with no codeSpace, shown
+   * exactly as written. Recorded box depths (…#core_box_recorded_depth_ft,
+   * "top bottom" in ft) and the original file name (…#file_name) come from
+   * the codeSpace-qualified names. Only data: images and http(s) URLs are
+   * kept, and SVG is refused, so an embedded document can never run script.
+   * Returned in document order, which GDMS writes as display order.
+   */
+  extractPhotos() {
+    const photos = [];
+    const unitRaw = (this._fileDepthUnitRaw() || '').trim().toLowerCase();
+    const ftToFileUnit = (unitRaw === 'm' || unitRaw.startsWith('met')) ? 0.3048 : 1;
+    const IMAGE_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+                        webp: 'image/webp', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff' };
+
+    for (const af of this._findAll(this.root, 'AssociatedFile')) {
+      const child = name => {
+        const k = this._findChildren(af, name);
+        return k.length && k[0].textContent ? k[0].textContent.trim() : '';
+      };
+      let caption = '', fileName = '', recorded = null;
+      for (const n of this._findChildren(af, 'name')) {
+        const cs = n.getAttribute('codeSpace') || '';
+        const t = (n.textContent || '').trim();
+        if (!cs) {
+          if (!caption) caption = t;
+        } else if (/#core_box_recorded_depth_ft$/.test(cs)) {
+          const v = t.split(/\s+/).map(parseFloat);
+          if (v.length >= 2 && !isNaN(v[0]) && !isNaN(v[1])) {
+            recorded = [v[0] * ftToFileUnit, v[1] * ftToFileUnit];
+          }
+        } else if (/#file_name$/.test(cs)) {
+          fileName = t;
+        }
+      }
+      const docType = child('documentType').toLowerCase();
+      const urlText = child('fileURL');
+
+      let url = urlText, inlineIndex = null;
+      if (urlText.startsWith(DIGGSParser.INLINE_PREFIX)) {
+        inlineIndex = parseInt(urlText.slice(DIGGSParser.INLINE_PREFIX.length), 10);
+        url = null;
+      }
+      const head = (inlineIndex !== null ? this.inlineData[inlineIndex] : url || '').slice(0, 120).trim();
+      const dm = /^data:([^;,]*)/i.exec(head);
+
+      // A data: URI's own media type says what the bytes are; otherwise
+      // mimeType, then the file extension.
+      let mime = dm && dm[1] ? dm[1].toLowerCase() : child('mimeType').toLowerCase();
+      if (!mime) {
+        const ext = (child('fileType') || fileName.split('.').pop() || '').toLowerCase();
+        mime = IMAGE_EXT[ext] || '';
+      }
+      if (!mime.startsWith('image/') || mime === 'image/svg+xml') continue;
+      if (!dm && !/^https?:\/\//i.test(url || '')) continue;
+
+      // Owning sampling feature: the ancestor that is a child of <samplingFeature>.
+      let feature = af.parentElement;
+      while (feature && feature.parentElement && feature.parentElement.localName !== 'samplingFeature') {
+        feature = feature.parentElement;
+      }
+      let borehole = 'Unknown';
+      if (feature && feature.parentElement) {
+        const fid = this._getGmlId(feature);
+        if (fid) borehole = this._resolveBoreholeRef('#' + fid);
+        if (!borehole || borehole === 'Unknown') {
+          const nm = this._findChildren(feature, 'name');
+          if (nm.length && nm[0].textContent) borehole = nm[0].textContent.trim();
+        }
+      }
+
+      photos.push({
+        ID: this._getGmlId(af),
+        Borehole: borehole,
+        Caption: caption || fileName || 'Photo',
+        File_Name: fileName,
+        Recorded_Top: recorded ? recorded[0] : null,
+        Recorded_Bottom: recorded ? recorded[1] : null,
+        File_Date: child('fileDate') || null,
+        Mime: mime,
+        Is_Core_Box: docType === 'core box photo',
+        inlineIndex,
+        url: inlineIndex === null ? url : null,   // http(s), or a data: URI the pre-pass missed (CDATA)
+      });
+    }
+    return photos;
+  }
+
+  /** The data: URI text of an inline payload, entity-decoded if it needs it. */
+  inlinePayload(index) {
+    const s = this.inlineData[index];
+    if (s == null) return null;
+    if (s.indexOf('&') < 0) return s.trim();
+    return s.trim().replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (m, e) => {
+      const named = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[e.toLowerCase()];
+      if (named) return named;
+      return String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+    });
   }
 
   // --- Extract water table ---
@@ -1094,6 +1218,9 @@ class DIGGSParser {
       unconfined_compression: 'Unconfined Compression',
       undrained_shear_strength: 'Triaxial',
       pocket_penetrometer: 'Pocket Penetrometer',
+      compressive_strength_unconfined: 'Rock Strength',
+      is50: 'Rock Strength',
+      point_load_index: 'Rock Strength',
     };
 
     const labTests = {};
@@ -1247,8 +1374,13 @@ class DIGGSParser {
             const propName = this._getText(prop, 'propertyName') || '';
             const propClass = this._getText(prop, 'propertyClass') || '';
             const uom = this._getText(prop, 'uom') || '';
+            // Dictionary codes with a fixed display name (rock strength):
+            // matched on the code or the codeSpace fragment.
+            const pcEl = this._find(prop, 'propertyClass');
+            const csFrag = pcEl ? (pcEl.getAttribute('codeSpace') || '').split('#').pop() : '';
+            const fixed = LAB_PROPERTY_LABELS[propClass] || LAB_PROPERTY_LABELS[csFrag];
             propertyInfo[parseInt(index)] = {
-              name: propName || propClass,
+              name: fixed || propName || propClass,
               class: propClass,
               uom,
             };
@@ -1512,6 +1644,19 @@ class DIGGSParser {
     return features;
   }
 }
+
+// <fileURL> elements whose text is a data: URI. Prefixed or not, with any
+// attributes. Greedy [^<]* is linear; the payload is trimmed when used.
+DIGGSParser.INLINE_FILE_RE =
+  /(<(?:[A-Za-z_][\w.-]*:)?fileURL(?:\s[^>]*)?>)\s*(data:[^<]*)(<\/(?:[A-Za-z_][\w.-]*:)?fileURL\s*>)/g;
+DIGGSParser.INLINE_PREFIX = 'inline-data:';
+
+// Lab property codes (DIGGS properties.xml) shown under a fixed name in the
+// Lab Tests tab and the Rock Core table. The unit is appended from <uom>.
+const LAB_PROPERTY_LABELS = {
+  compressive_strength_unconfined: 'Unconfined compressive strength (UCS)',
+  Is50: 'Point load index Is50',
+};
 
 // --- Unit label cleanup ---
 

@@ -12,6 +12,7 @@ const AppState = {
   mwdData: [],
   lithology: [],
   coreRuns: [],            // Rock core runs with RQD (parser.extractCoreRuns)
+  photos: [],              // Embedded core box photos (parser.extractPhotos; bytes stay in the XML string)
   waterTable: [],
   labTests: {},
   projectInfo: {},
@@ -49,6 +50,9 @@ function initApp() {
   if (embeddedXml && embeddedXml.textContent.trim()) {
     AppState.hasEmbeddedData = true;
     AppState.currentXml = embeddedXml.textContent;
+    // The page no longer needs its own copy: with embedded photos the XML can
+    // be ~90 MB. Save-as-HTML writes AppState.currentXml back into the slot.
+    embeddedXml.textContent = '';
     showLoading('Parsing embedded DIGGS data...');
     setTimeout(() => {
       parseAndRender(AppState.currentXml);
@@ -150,6 +154,8 @@ function parseAndRender(xmlString) {
     AppState.mwdData = AppState.parser.extractMWDData();
     AppState.lithology = AppState.parser.extractLithology();
     AppState.coreRuns = AppState.parser.extractCoreRuns();
+    AppState.photos = AppState.parser.extractPhotos();
+    PhotoStore.reset(AppState.photos);
     AppState.waterTable = AppState.parser.extractWaterTable();
     AppState.labTests = AppState.parser.extractLabTests();
 
@@ -196,6 +202,7 @@ function updateTabAvailability() {
     mwd: AppState.mwdData.length > 0,
     'boring-log': AppState.lithology.length > 0 || AppState.coreRuns.length > 0,
     'cross-section': AppState.lithology.length > 0 && _crossSectionBoreholes().length >= 2,
+    'core-photos': AppState.photos.length > 0,
     'lab-tests': Object.keys(AppState.labTests).length > 0,
     interpretation: AppState.sptData.length > 0,
   };
@@ -226,6 +233,7 @@ function switchTab(tabId) {
       case 'mwd': renderMWD(); break;
       case 'boring-log': renderBoringLog(); break;
       case 'cross-section': renderCrossSection(); break;
+      case 'core-photos': renderCorePhotos(); break;
       case 'lab-tests': renderLabTests(); break;
       case 'interpretation': renderInterpretation(); break;
     }
@@ -318,6 +326,9 @@ function renderOverview() {
   }
   if (AppState.coreRuns.length > 0) {
     metrics.push({ label: 'Rock Core Runs', value: AppState.coreRuns.length, color: colors[ci++ % colors.length] });
+  }
+  if (AppState.photos.length > 0) {
+    metrics.push({ label: 'Core Photos', value: AppState.photos.length, color: colors[ci++ % colors.length] });
   }
   if (AppState.waterTable.length > 0) {
     metrics.push({ label: 'Water Table Records', value: AppState.waterTable.length, color: colors[ci++ % colors.length] });
@@ -994,6 +1005,12 @@ function renderBoringLog() {
 
   container.innerHTML = html;
 
+  // Photo markers on the log and thumbnails in the Rock Core table open the
+  // lightbox; previous/next walk the selected borehole's photos.
+  const bhPhotoIds = () => photosForBorehole(document.getElementById('bl-bh-select').value).map(p => p.ID);
+  _bindPhotoOpeners(document.getElementById('boring-log-svg'), bhPhotoIds);
+  _bindPhotoOpeners(document.getElementById('boring-log-core'), bhPhotoIds);
+
   const select = document.getElementById('bl-bh-select');
   select.addEventListener('change', () => updateBoringLog(select.value));
   if (boreholes.length > 0) updateBoringLog(boreholes[0]);
@@ -1015,12 +1032,80 @@ function updateBoringLog(borehole) {
   }
 
   const coreRuns = AppState.coreRuns.filter(r => r.Borehole === borehole);
+  const photos = photosForBorehole(borehole);
 
-  const svg = createBoringLogSVG({ boreholeData, sptData, lithology, waterTable, labTests, coreRuns });
+  const svg = createBoringLogSVG({ boreholeData, sptData, lithology, waterTable, labTests, coreRuns, photos });
   document.getElementById('boring-log-svg').innerHTML = svg;
-  document.getElementById('boring-log-core').innerHTML = coreRuns.length > 0
-    ? createStyledTable(_coreRunRows(coreRuns), `Rock Core Runs — ${borehole}`, '#1c3d28', '320px')
-    : '';
+  const core = document.getElementById('boring-log-core');
+  core.innerHTML = coreRuns.length > 0 ? _rockCoreTable(coreRuns, photos, labTests, borehole) : '';
+  PhotoStore.hydrate(core);
+}
+
+/**
+ * Rock Core table: one row per run with depth, RQD, recovery, photo
+ * thumbnails, and any rock strength (UCS / Is50) tested inside the run.
+ * A column with nothing in it is left out.
+ */
+function _rockCoreTable(runs, photos, labTests, borehole) {
+  const u = du();
+  const photoById = new Map(photos.map(p => [p.ID, p]));
+  const strengthLabels = Object.values(LAB_PROPERTY_LABELS);
+  // Rock strength results for this borehole: [{ depth, label, key, value }]
+  const strength = [];
+  for (const rows of Object.values(labTests)) {
+    for (const r of rows) {
+      if (r.Depth_ft == null) continue;
+      for (const [k, v] of Object.entries(r)) {
+        const label = strengthLabels.find(l => k === l || k.startsWith(l + ' ('));
+        if (label && v !== '' && v != null) strength.push({ depth: r.Depth_ft, key: k, value: v });
+      }
+    }
+  }
+  const strengthKeys = [...new Set(strength.map(s => s.key))];
+  const fmt = v => (v == null ? '' : typeof v === 'number' ? String(Math.round(v * 100) / 100) : String(v));
+  const inRun = (d, run, last) => d >= run.Top_Depth_ft
+    && (run.Bottom_Depth_ft == null ? d === run.Top_Depth_ft
+        : last ? d <= run.Bottom_Depth_ft : d < run.Bottom_Depth_ft);
+
+  const rows = runs.map((run, i) => {
+    const last = i === runs.length - 1;
+    const st = {};
+    for (const k of strengthKeys) {
+      const hits = strength.filter(s => s.key === k && inRun(s.depth, run, last));
+      st[k] = hits.map(s => hits.length > 1 ? `${fmt(s.value)} @ ${fmt(s.depth)}` : fmt(s.value)).join('; ');
+    }
+    return { run, photoIds: (run.Photo_IDs || []).filter(id => photoById.has(id)), st };
+  });
+
+  const cols = [
+    { h: 'Run', get: r => escapeHtml(r.run.Run || '') },
+    { h: `Top (${u})`, get: r => fmt(r.run.Top_Depth_ft), num: true },
+    { h: `Bottom (${u})`, get: r => fmt(r.run.Bottom_Depth_ft), num: true },
+    { h: `Length (${u})`, get: r => fmt(r.run.Length_ft), num: true },
+    { h: 'RQD (%)', get: r => fmt(r.run.RQD_pct), num: true },
+    { h: 'Recovery (%)', get: r => fmt(r.run.Recovery_pct), num: true },
+    ...strengthKeys.map(k => ({ h: k, get: r => escapeHtml(r.st[k]), num: true })),
+    { h: 'Photos', photos: true, get: r => r.photoIds.map(id => {
+        const p = photoById.get(id);
+        return `<button type="button" class="core-photo-btn" data-open-photo="${escapeHtml(id)}" title="${escapeHtml(p.Caption)}">`
+          + photoThumbHtml(p, 'core-photo-thumb') + '</button>';
+      }).join('') },
+  ].filter(c => rows.some(r => c.get(r) !== ''));
+
+  let html = '<div class="styled-table-wrapper">';
+  html += '<div class="table-header" style="background: linear-gradient(135deg, #1c3d28, #1c3d28cc);">';
+  html += `<span class="table-title">Rock Core — ${escapeHtml(borehole)}</span>`;
+  html += `<span class="table-count">${rows.length} run${rows.length === 1 ? '' : 's'}</span></div>`;
+  html += '<div class="table-scroll" style="max-height: 420px; overflow-y: auto;"><table class="data-table rock-core-table"><thead><tr>';
+  for (const c of cols) html += `<th>${escapeHtml(c.h)}</th>`;
+  html += '</tr></thead><tbody>';
+  for (const [i, r] of rows.entries()) {
+    html += `<tr class="${i % 2 === 0 ? 'even' : 'odd'}">`;
+    for (const c of cols) html += `<td${c.photos ? ' class="core-photo-cell"' : ''}>${c.get(r)}</td>`;
+    html += '</tr>';
+  }
+  html += '</tbody></table></div></div>';
+  return html;
 }
 
 /** Core-run rows with display headings (depth unit from the file). */
@@ -1732,6 +1817,9 @@ function saveAsHTML() {
   if (mainContent) mainContent.style.display = 'none';
   const loading = docClone.querySelector('#loading');
   if (loading) loading.style.display = '';
+
+  // The photo lightbox is runtime state too (and holds a blob: URL).
+  docClone.querySelectorAll('.photo-lightbox').forEach(el => el.remove());
 
   // Clear Plotly chart containers (they contain large SVGs in the live DOM)
   docClone.querySelectorAll('.js-plotly-plot').forEach(el => el.remove());
