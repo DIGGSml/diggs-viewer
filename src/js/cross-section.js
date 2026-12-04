@@ -142,7 +142,7 @@ function _correlateLayers(bh1, bh2) {
     }
 
     const uscs = uscs1 || uscs2;
-    if (!uscs) continue;
+    if (!uscs && !desc1 && !desc2) continue;
 
     bands.push({
       dTop, dBot, uscs,
@@ -182,7 +182,7 @@ function createCrossSectionSVG(opts) {
       .map(l => ({
         top: l.Top_Depth_ft,
         bottom: l.Bottom_Depth_ft || l.Top_Depth_ft,
-        uscs: l.USCS_Code || 'CL',
+        uscs: l.USCS_Code || '',
         desc: l.Description || '',
       }));
     const elev = bh && bh.Elevation != null ? bh.Elevation : 0;
@@ -273,7 +273,7 @@ function createCrossSectionSVG(opts) {
   for (let i = 0; i < profiles.length - 1; i++) {
     const bands = _correlateLayers(profiles[i], profiles[i + 1]);
     for (const b of bands) {
-      const style = _getSoilStyle(b.uscs);
+      const style = _getSoilStyle(b.uscs, b.desc);
       const x1 = xOf(b.x1 + colW / 2);
       const x2 = xOf(b.x2 - colW / 2);
       const points = [
@@ -299,7 +299,7 @@ function createCrossSectionSVG(opts) {
       const yB = yOf(p.elev - l.bottom);
       const h = yB - yT;
       if (h <= 0) continue;
-      const style = _getSoilStyle(l.uscs);
+      const style = _getSoilStyle(l.uscs, l.desc);
       svg += `<rect x="${xL}" y="${yT}" width="${w}" height="${h}" fill="${style.color}" opacity="0.8"/>`;
       svg += `<rect x="${xL}" y="${yT}" width="${w}" height="${h}" fill="url(#pat-${style.key})" opacity="0.7"/>`;
     }

@@ -1094,15 +1094,16 @@ function renderCrossSection() {
 
   // USCS legend
   html += '<div class="sbt-legend"><strong>Soil Classification (USCS)</strong><div class="sbt-items">';
-  const uscsInUse = new Set();
+  // Keyed by the resolved pattern, so the legend matches what is drawn
+  // (a fill layer coded "BR" shows as Fill, not Bedrock).
+  const stylesInUse = new Map();
   for (const l of AppState.lithology) {
-    if (l.USCS_Code) uscsInUse.add(l.USCS_Code);
+    if (!l.USCS_Code && !l.Description) continue;
+    const style = _getSoilStyle(l.USCS_Code, l.Description);
+    stylesInUse.set(style.key, style);
   }
-  for (const code of [...uscsInUse].sort()) {
-    const style = USCS_PATTERNS[code];
-    if (style) {
-      html += `<div class="sbt-item"><span class="sbt-swatch" style="background:${style.color}"></span>${code} — ${style.label}</div>`;
-    }
+  for (const [code, style] of [...stylesInUse].sort(([a], [b]) => a.localeCompare(b))) {
+    html += `<div class="sbt-item"><span class="sbt-swatch" style="background:${style.color}"></span>${escapeHtml(code)} — ${escapeHtml(style.label)}</div>`;
   }
   html += '</div></div>';
 

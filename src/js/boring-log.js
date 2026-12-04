@@ -120,6 +120,10 @@ const LEGEND_ALIASES = {
 // Specific descriptors — first match wins. Order specific-to-general so
 // "weathered rock" beats "rock", "sandstone" beats "sand", etc.
 const SPECIFIC_KEYWORDS = [
+  // fill describes how a layer was placed, not what it is made of, so it
+  // wins over everything: "FILL: silty sand, trace rock fragments" is fill.
+  // Whole word only, so "joints infilled with clay" stays rock.
+  [/\b(?:back)?fill\b/i, 'FILL'],
   // rock-state and rock-type modifiers — must win over generic "rock"
   ['weathered rock', 'WR'], ['weathered', 'WR'],
   ['sandstone', 'SS'], ['limestone', 'LS'],
@@ -129,7 +133,6 @@ const SPECIFIC_KEYWORDS = [
   // surface materials
   ['asphalt', 'ASPH'], ['topsoil', 'TOPSOIL'], ['top soil', 'TOPSOIL'],
   ['crushed stone', 'CRA'], ['aggregate', 'CRA'],
-  ['fill', 'FILL'],
   // distinctive soils
   ['peat', 'PT'], ['organic', 'OL'],
 ];
@@ -141,9 +144,15 @@ const SOIL_NOUNS = [
   ['clay', 'CL'], ['silt', 'ML'], ['sand', 'SP'], ['gravel', 'GP'],
 ];
 
+// A needle is a plain substring or, for whole-word terms, a RegExp. The caps
+// phase matches a RegExp case-insensitively and then requires the matched
+// text itself to be uppercase.
 function _scanForCapsKeyword(d, list) {
   for (const [needle, key] of list) {
-    if (d.includes(needle.toUpperCase())) return key;
+    if (needle instanceof RegExp) {
+      const m = d.match(new RegExp(needle.source, 'gi')) || [];
+      if (m.some(t => t === t.toUpperCase())) return key;
+    } else if (d.includes(needle.toUpperCase())) return key;
   }
   return null;
 }
@@ -159,7 +168,7 @@ function _scanForLastCapsNoun(d) {
 
 function _scanForLowercaseKeyword(dl, list) {
   for (const [needle, key] of list) {
-    if (dl.includes(needle)) return key;
+    if (needle instanceof RegExp ? needle.test(dl) : dl.includes(needle)) return key;
   }
   return null;
 }
@@ -173,50 +182,82 @@ function _scanForLastLowercaseNoun(dl) {
   return bestKey;
 }
 
-function _getSoilStyle(uscsCode, description) {
+// Real USCS group symbols. A code in this set is a classification and is
+// trusted outright; anything else (BR, FL, ROCK, ...) is a shorthand whose
+// meaning varies by source — "BR" is bedrock to some DOTs and "brown" to
+// others — so the description gets a say before it is used.
+const USCS_SYMBOLS = new Set([
+  'GW', 'GP', 'GM', 'GC', 'SW', 'SP', 'SM', 'SC',
+  'ML', 'MH', 'CL', 'CH', 'CL-ML', 'OL', 'OH', 'PT',
+]);
+const ROCK_KEYS = new Set(['ROCK', 'BR', 'WR', 'DBS', 'SS', 'LS', 'SH']);
+
+// Rock named as a constituent ("trace rock fragments", "with rock") says
+// nothing about what the layer is. Blank those phrases out before scanning
+// so only rock as the head material selects a rock pattern.
+const ROCK_CONSTITUENT_RE =
+  /\b(?:(?:trace|little|some|few|with|and|occasional)\s+(?:[\w-]+\s+){0,4}?rock\b(?:\s+(?:fragments?|pieces?|chips?|debris|cobbles?))?|rock\s+(?:fragments?|pieces?|chips?|debris|cobbles?))/gi;
+
+function _codeKey(uscsCode) {
+  if (!uscsCode) return null;
   // 1. Exact match (handles case-sensitive forms like "CL-ML")
-  if (uscsCode && USCS_PATTERNS[uscsCode]) {
-    return { ...USCS_PATTERNS[uscsCode], key: uscsCode };
-  }
+  if (USCS_PATTERNS[uscsCode]) return uscsCode;
   // 2. Case-insensitive code match
-  if (uscsCode) {
-    const upper = String(uscsCode).trim().toUpperCase();
-    if (USCS_PATTERNS[upper]) return { ...USCS_PATTERNS[upper], key: upper };
-    // 2b. Dual / borderline symbols ('SP-SM', 'SW/SM', 'SP/SP-SM'): draw the
-    // first component that has a pattern, so a borderline sand still renders
-    // as sand instead of falling through to the description scan.
-    for (const part of upper.split(/[\/,]/)) {
-      const p = part.trim();
-      if (!p) continue;
-      if (USCS_PATTERNS[p]) return { ...USCS_PATTERNS[p], key: p };
-      const head = p.split('-')[0].trim();
-      if (head && USCS_PATTERNS[head]) return { ...USCS_PATTERNS[head], key: head };
-    }
-    // 3. DIGGS-canonical legend-code alias (lowercase, stripped of spaces/dashes)
-    const norm = String(uscsCode).trim().toLowerCase().replace(/[\s_-]+/g, '');
-    if (LEGEND_ALIASES[norm]) {
-      const key = LEGEND_ALIASES[norm];
-      return { ...USCS_PATTERNS[key], key };
-    }
+  const upper = String(uscsCode).trim().toUpperCase();
+  if (USCS_PATTERNS[upper]) return upper;
+  // 2b. Dual / borderline symbols ('SP-SM', 'SW/SM', 'SP/SP-SM'): use the
+  // first component that has a pattern, so a borderline sand still renders
+  // as sand instead of falling through to the description scan.
+  for (const part of upper.split(/[\/,]/)) {
+    const p = part.trim();
+    if (!p) continue;
+    if (USCS_PATTERNS[p]) return p;
+    const head = p.split('-')[0].trim();
+    if (head && USCS_PATTERNS[head]) return head;
   }
-  // 4. Description scan — two-phase. Caps-first because the head noun is
-  // typically uppercased in geotechnical descriptions ("silty CLAY").
-  if (description) {
-    const d = String(description);
-    // 4a. Caps specifics (rock, peat, asphalt, etc.) — first match wins
-    let key = _scanForCapsKeyword(d, SPECIFIC_KEYWORDS);
-    if (key) return { ...USCS_PATTERNS[key], key };
-    // 4b. Caps soil nouns — last occurrence wins (head-noun convention)
-    key = _scanForLastCapsNoun(d);
-    if (key) return { ...USCS_PATTERNS[key], key };
-    // 4c. No caps in the description — fall back to lowercase scans
-    const dl = d.toLowerCase();
-    key = _scanForLowercaseKeyword(dl, SPECIFIC_KEYWORDS);
-    if (key) return { ...USCS_PATTERNS[key], key };
-    key = _scanForLastLowercaseNoun(dl);
-    if (key) return { ...USCS_PATTERNS[key], key };
+  // 3. DIGGS-canonical legend-code alias (lowercase, stripped of spaces/dashes)
+  const norm = String(uscsCode).trim().toLowerCase().replace(/[\s_-]+/g, '');
+  return LEGEND_ALIASES[norm] || null;
+}
+
+// Description scan — two-phase. Caps-first because the head noun is
+// typically uppercased in geotechnical descriptions ("silty CLAY").
+// Returns { key, specific } where specific means a SPECIFIC_KEYWORDS hit
+// (fill, rock, peat, ...) rather than a generic soil noun.
+function _descriptionKey(description) {
+  if (!description) return null;
+  const d = String(description).replace(ROCK_CONSTITUENT_RE, ' ');
+  // a. Caps specifics (fill, rock, peat, asphalt, etc.) — first match wins
+  let key = _scanForCapsKeyword(d, SPECIFIC_KEYWORDS);
+  if (key) return { key, specific: true };
+  // b. Caps soil nouns — last occurrence wins (head-noun convention)
+  key = _scanForLastCapsNoun(d);
+  if (key) return { key, specific: false };
+  // c. No caps in the description — fall back to lowercase scans
+  const dl = d.toLowerCase();
+  key = _scanForLowercaseKeyword(dl, SPECIFIC_KEYWORDS);
+  if (key) return { key, specific: true };
+  key = _scanForLastLowercaseNoun(dl);
+  if (key) return { key, specific: false };
+  return null;
+}
+
+function _getSoilStyle(uscsCode, description) {
+  const codeKey = _codeKey(uscsCode);
+  const style = key => ({ ...USCS_PATTERNS[key], key });
+  // A real USCS symbol is a classification: trust it.
+  if (codeKey && USCS_SYMBOLS.has(codeKey)) return style(codeKey);
+
+  const desc = _descriptionKey(description);
+  if (codeKey) {
+    // A shorthand code yields to a specific description word ("FILL: ..."
+    // under code BR), and a rock code yields to a description that names a
+    // soil ("brown silty SAND" under BR, where BR meant brown).
+    if (desc && (desc.specific || ROCK_KEYS.has(codeKey))) return style(desc.key);
+    return style(codeKey);
   }
-  return { ...USCS_PATTERNS.DEFAULT, key: 'DEFAULT' };
+  if (desc) return style(desc.key);
+  return style('DEFAULT');
 }
 
 function _wrapText(text, maxChars) {
